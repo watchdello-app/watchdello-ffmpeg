@@ -1,0 +1,57 @@
+# Buduje dekoder FFmpeg z Media3 1.5.1: tylko AC3/EAC3, licencja LGPL 2.1+
+name: FFmpeg AC3 EAC3 (LGPL)
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      NDK_VERSION: "26.1.10909125"   # r26b
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Pobierz źródła
+        run: |
+          git clone --depth 1 -b 1.5.1 https://github.com/androidx/media media
+          git clone --depth 1 -b release/6.0 https://github.com/FFmpeg/FFmpeg ffmpeg
+
+      - name: Zainstaluj NDK i CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;3.22.1" > /dev/null || true
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+
+      - name: Zapisz źródła FFmpeg (wymóg LGPL)
+        run: |
+          mkdir out
+          git -C ffmpeg rev-parse HEAD > out/ffmpeg-commit.txt
+          git -C ffmpeg archive --format=tar.gz -o "$PWD/out/ffmpeg-source.tar.gz" HEAD
+          cp ffmpeg/COPYING.LGPLv2.1 out/
+
+      - name: Zbuduj FFmpeg
+        run: |
+          MODULE="$PWD/media/libraries/decoder_ffmpeg/src/main"
+          ln -s "$PWD/ffmpeg" "$MODULE/jni/ffmpeg"
+          cd "$MODULE/jni"
+          ./build_ffmpeg.sh "$MODULE" "$ANDROID_HOME/ndk/$NDK_VERSION" linux-x86_64 21 ac3 eac3
+          grep -q 'FFMPEG_LICENSE "LGPL' ffmpeg/config.h
+
+      - name: Zbuduj AAR
+        run: |
+          cd media
+          ./gradlew :lib-decoder-ffmpeg:assembleRelease
+          cp "$(find . -name '*ffmpeg*release.aar' | head -1)" ../out/media3-ffmpeg-decoder-lgpl.aar
+
+      - name: Sprawdź strony 16 KB
+        run: |
+          unzip -q out/media3-ffmpeg-decoder-lgpl.aar -d check
+          for so in check/jni/arm64-v8a/*.so check/jni/x86_64/*.so; do
+            readelf -lW "$so" | awk '/LOAD/ { if ($NF != "0x4000") bad=1; n++ } END { exit (bad || !n) }'
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-lgpl
+          path: out/
